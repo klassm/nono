@@ -392,6 +392,7 @@ pub enum ApprovalBackendType {
     Terminal,
     Webhook,
     Chain,
+    Dialog,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -2310,6 +2311,22 @@ fn validate_approval_backend(
                     "invalid_approval_backend",
                     format!(
                         "approval backend '{name}' type webhook cannot define mode or backends"
+                    ),
+                );
+            }
+        }
+        ApprovalBackendType::Dialog => {
+            // A dialog is local-only OS UI: every webhook/chain field is a
+            // misconfiguration and must fail validation (fail secure).
+            if backend.url.is_some()
+                || backend.mode.is_some()
+                || !backend.backends.is_empty()
+                || backend.auth.is_some()
+            {
+                report.error(
+                    "invalid_approval_backend",
+                    format!(
+                        "approval backend '{name}' type dialog cannot define url, mode, backends, or auth"
                     ),
                 );
             }
@@ -6662,6 +6679,65 @@ mod tests {
             Ok(()) => panic!("a terminal backend with a url must be rejected"),
             Err(err) => assert!(err.to_string().contains("cannot define url"), "{err}"),
         }
+    }
+
+    #[test]
+    fn security_approval_backends_accepts_dialog_with_timeout() {
+        let mut backends = BTreeMap::new();
+        backends.insert(
+            "ask".to_string(),
+            ApprovalBackendConfig {
+                timeout_secs: Some(120),
+                ..security_backend(ApprovalBackendType::Dialog)
+            },
+        );
+        assert!(validate_security_approval_backends(&backends, None).is_ok());
+    }
+
+    #[test]
+    fn security_approval_backends_rejects_dialog_with_extra_fields() {
+        // A dialog configured like a webhook must fail validation per field.
+        let mut backends = BTreeMap::new();
+        backends.insert(
+            "ask".to_string(),
+            ApprovalBackendConfig {
+                url: Some("https://nope.example".to_string()),
+                mode: Some(ApprovalChainMode::All),
+                backends: vec!["other".to_string()],
+                auth: Some(ApprovalBackendAuth::Platform),
+                ..security_backend(ApprovalBackendType::Dialog)
+            },
+        );
+        match validate_security_approval_backends(&backends, None) {
+            Ok(()) => panic!("a dialog backend with webhook fields must be rejected"),
+            Err(err) => assert!(
+                err.to_string()
+                    .contains("type dialog cannot define url, mode, backends, or auth"),
+                "{err}"
+            ),
+        }
+    }
+
+    #[test]
+    fn approval_backend_dialog_parses_from_profile_json() {
+        let parsed: ApprovalBackendConfig =
+            serde_json::from_str(r#"{"type":"dialog"}"#).expect("dialog backend parses");
+        assert_eq!(parsed.backend_type, ApprovalBackendType::Dialog);
+        assert!(parsed.url.is_none());
+        assert!(parsed.timeout_secs.is_none());
+
+        let with_timeout: ApprovalBackendConfig =
+            serde_json::from_str(r#"{"type":"dialog","timeout_secs":120}"#)
+                .expect("dialog backend with timeout parses");
+        assert_eq!(with_timeout.backend_type, ApprovalBackendType::Dialog);
+        assert_eq!(with_timeout.timeout_secs, Some(120));
+
+        let serialized = serde_json::to_value(&with_timeout).expect("dialog backend serializes");
+        assert_eq!(
+            serialized.get("type").and_then(serde_json::Value::as_str),
+            Some("dialog"),
+            "dialog serializes as the kebab-case tag: {serialized}"
+        );
     }
 
     #[test]

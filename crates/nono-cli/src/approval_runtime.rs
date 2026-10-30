@@ -2,6 +2,7 @@ use crate::command_policy::{
     ApprovalBackendConfig, ApprovalBackendType, ApprovalChainMode, CommandPoliciesConfig,
     WebhookTarget, parse_webhook_target,
 };
+use crate::dialog_approval::{DIALOG_APPROVAL_TIMEOUT, DialogApproval};
 use crate::terminal_approval::{TERMINAL_APPROVAL_TIMEOUT, TerminalApproval};
 use nono::{ApprovalBackend, ApprovalDecision, ApprovalRequest, NonoError, Result};
 use serde::{Deserialize, Serialize};
@@ -264,6 +265,13 @@ fn build_approval_backend(
                 .unwrap_or(TERMINAL_APPROVAL_TIMEOUT),
         }),
         ApprovalBackendType::Webhook => Arc::new(WebhookApproval::new(name, backend_config)?),
+        ApprovalBackendType::Dialog => Arc::new(DialogApproval::new(
+            name,
+            backend_config
+                .timeout_secs
+                .map(Duration::from_secs)
+                .unwrap_or(DIALOG_APPROVAL_TIMEOUT),
+        )),
         ApprovalBackendType::Chain => {
             let mode = backend_config.mode.ok_or_else(|| {
                 NonoError::ConfigParse(format!("approval backend '{name}' chain missing mode"))
@@ -1261,6 +1269,21 @@ mod tests {
         assert_eq!(
             built["chain"].approval_timeout(),
             Some(Duration::from_secs(602))
+        );
+    }
+
+    #[test]
+    fn dialog_backend_builds_with_configured_timeout() {
+        let backends: BTreeMap<String, ApprovalBackendConfig> =
+            serde_json::from_value(serde_json::json!({
+                "ask": {"type": "dialog", "timeout_secs": 120},
+            }))
+            .unwrap();
+        let built = build_approval_backends_from(&backends).unwrap();
+        assert_eq!(built["ask"].backend_name(), "ask");
+        assert_eq!(
+            built["ask"].approval_timeout(),
+            Some(Duration::from_secs(120))
         );
     }
 

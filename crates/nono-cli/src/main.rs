@@ -27,6 +27,7 @@ mod credential_runtime;
 mod deprecation_warnings;
 mod device_key;
 mod diagnostic;
+mod dialog_approval;
 mod exec_strategy;
 mod execution_runtime;
 #[cfg(unix)]
@@ -44,6 +45,7 @@ mod login_enrollment;
 mod macos_trust;
 mod migration;
 mod network_policy;
+mod notification;
 mod open_url_runtime;
 mod output;
 mod owned_children;

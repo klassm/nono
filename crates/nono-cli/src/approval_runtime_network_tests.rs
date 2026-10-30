@@ -3,10 +3,13 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::dialog_approval::DialogApproval;
+use crate::notification::DialogChoice;
 use nono_proxy::connect::{ConnectAuthMode, InFlightMap, NetworkApproval, handle_connect};
 use nono_proxy::filter::ProxyFilter;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -716,4 +719,65 @@ async fn chain_mixing_unix_and_http_webhooks_asks_both() {
         http.next().await.respond(200, r#"{"decision":"allow"}"#);
     };
     assert_eq!(tokio::join!(session.connect(upstream.port), respond).0, 200);
+}
+
+/// Build a `DialogApproval` whose shower counts invocations and always
+/// answers `choice`.
+fn dialog_backend(choice: DialogChoice) -> (Arc<DialogApproval>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let backend = DialogApproval::new_with_shower(
+        "ask",
+        DEADLINE,
+        Arc::new(move |_host: &str, _timeout: Duration| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            choice
+        }),
+    );
+    (Arc::new(backend), calls)
+}
+
+#[tokio::test]
+async fn dialog_session_grant_is_shared_and_cached() {
+    let (backend, calls) = dialog_backend(DialogChoice::AllowSession);
+    let session = Session::new(backend, "session-a");
+    let upstream = Upstream::start().await;
+
+    assert_eq!(session.connect(upstream.port).await, 200);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        session
+            .decisions
+            .lock()
+            .unwrap()
+            .get(&("127.0.0.1".to_string(), upstream.port)),
+        Some(&true),
+        "an AllowSession answer must populate the session cache"
+    );
+
+    // The cached session grant answers the second CONNECT without a dialog.
+    assert_eq!(session.connect(upstream.port).await, 200);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a cached session grant must not re-prompt"
+    );
+}
+
+#[tokio::test]
+async fn dialog_dismissed_denies_and_is_not_cached() {
+    let (backend, calls) = dialog_backend(DialogChoice::Dismissed);
+    let session = Session::new(backend, "session-a");
+    let upstream = Upstream::start().await;
+
+    assert_eq!(
+        session.connect(upstream.port).await,
+        403,
+        "a dismissed dialog must deny the CONNECT"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        session.decisions.lock().unwrap().is_empty(),
+        "a dismissed dialog must not poison the session cache"
+    );
 }
